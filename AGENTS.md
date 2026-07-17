@@ -1,7 +1,7 @@
 # MacUtilTUI
 
 A terminal UI (Textual) for macOS system administration. Single Python process, no
-backend/DB/ports. See `app.py` (the `MacUtilApp`), `screens/` (one screen per tab),
+backend/DB/ports. See `app.py` (the `MacUtilApp`), `screens/` (one panel widget per tab),
 and `utils/` (subprocess wrapper + parsers). Dependencies are in `requirements.txt`.
 
 ## Cursor Cloud specific instructions
@@ -20,16 +20,12 @@ refreshed automatically by the startup update script. Activate it with
 - **On Linux, macOS-only CLI tools are absent** (`system_profiler`, `diskutil`,
   `networksetup`, `launchctl`, `softwareupdate`, `pmset`, `vm_stat`, `sysctl`,
   `fdesetup`, `spctl`, `csrutil`, `systemsetup`). `utils/system_calls.run_command`
-  returns "Command not found" for these and the UI shows `N/A`. Only cross-platform
-  commands (`df`, `uptime`, `ps`) return real data. Full functionality requires a real
-  macOS host — do not treat missing macOS data as an environment bug.
-- **Tab content does not render on modern Textual.** The tab screens are `Screen`
-  subclasses composed inside `TabPane`; on Textual 8.x they lay out at 0×0, so the
-  header/tabs/footer chrome and the splash screen render but tab panels appear empty.
-  This is a codebase/Textual-version quirk (not fixable by dependency changes alone),
-  so don't chase it as an environment problem. The underlying data pipeline still works
-  (verifiable by querying a screen's `DataTable` rows via a Textual `Pilot`).
-- **No test suite, linter config, or Makefile.** Use `python -m py_compile app.py main.py screens/*.py utils/*.py`
-  for a compile check and `python -m pyflakes .` for basic linting (pyflakes is not a
-  project dependency; install ad hoc if needed). Existing pyflakes output is only
-  unused-import/style warnings.
+  returns "Command not found" for these and the UI shows that message (or `N/A`). Only
+  cross-platform commands (`df`, `uptime`, `ps`) return real data. Full functionality
+  requires a real macOS host — do not treat missing macOS data as an environment bug.
+- **Tab panels are plain Widgets** (not nested `Screen`s), so tab content should render
+  on Textual 8.x. Splash remains a pushed `Screen`.
+- **No test suite, linter config, or Makefile.** Use
+  `python -m py_compile app.py main.py screens/*.py utils/*.py` for a compile check and
+  `python -m pyflakes .` for basic linting (pyflakes is not a project dependency; install
+  ad hoc if needed).

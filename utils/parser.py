@@ -4,36 +4,51 @@ import re
 
 
 def parse_ps_output(stdout):
-    """Parse `ps aux` output into a list of dicts."""
+    """Parse `ps -axo pid,user,%cpu,%mem,comm` output into a list of dicts."""
     lines = stdout.strip().split("\n")
     if not lines:
         return []
-    # header line
-    header = re.split(r"\s+", lines[0].strip())
     records = []
     for line in lines[1:]:
-        parts = line.rsplit(maxsplit=len(header) - 1)
-        if len(parts) < len(header):
+        parts = line.strip().split(maxsplit=4)
+        if len(parts) < 5:
             continue
-        record = dict(zip(header, parts))
-        records.append(record)
+        pid, user, cpu, mem, cmd = parts
+        # Guard against BSD `ps -e` env leakage after the command name
+        if "=" in cmd:
+            cmd = cmd.split(None, 1)[0]
+        records.append(
+            {
+                "PID": pid,
+                "USER": user,
+                "%CPU": cpu,
+                "%MEM": mem,
+                "COMMAND": cmd,
+            }
+        )
     return records
 
 
 def parse_diskutil_list(stdout):
-    """Parse `diskutil list` output to extract device nodes and names."""
+    """Parse `diskutil list` output to extract identifier, type, name, size."""
     devices = []
     for line in stdout.split("\n"):
-        m = re.match(r"^\s+\d+:\s+(\S+)\s+(.*?)\s+(\S+)\s+(\S+)\s+(.*)$", line)
-        if m:
-            devices.append(
-                {
-                    "identifier": m.group(1),
-                    "type": m.group(2),
-                    "size": m.group(3),
-                    "mount": m.group(5).strip() if len(m.group(5).strip()) > 0 else "None",
-                }
-            )
+        m = re.match(r"^\s+\d+:\s+(\S+)\s+(.*)$", line)
+        if not m:
+            continue
+        dtype = m.group(1)
+        rest = m.group(2).strip()
+        parts = rest.rsplit(maxsplit=2)
+        if len(parts) < 3:
+            continue
+        devices.append(
+            {
+                "identifier": parts[2],
+                "type": dtype,
+                "name": parts[0],
+                "size": parts[1],
+            }
+        )
     return devices
 
 
@@ -77,11 +92,15 @@ def parse_softwareupdate_list(stdout):
         m = re.match(r"\s*\*\s*(.*?)\s+\(([^)]+)\)", line)
         if m:
             updates.append({"name": m.group(1).strip(), "version": m.group(2).strip()})
+            continue
+        m2 = re.match(r"\s*Label:\s*(.+?)\s+\(([^)]+)\)", line)
+        if m2:
+            updates.append({"name": m2.group(1).strip(), "version": m2.group(2).strip()})
     return updates
 
 
 def parse_brew_list(stdout):
-    """Parse `brew list --formula --versions` output."""
+    """Parse `brew list --formula/--cask --versions` output."""
     packages = []
     for line in stdout.strip().split("\n"):
         parts = line.split()
@@ -91,9 +110,11 @@ def parse_brew_list(stdout):
 
 
 def parse_brew_outdated(stdout):
-    """Parse `brew outdated` output."""
+    """Parse `brew outdated` output (flexible column layouts)."""
     outdated = []
     for line in stdout.strip().split("\n"):
+        if not line.strip():
+            continue
         parts = line.split()
         if len(parts) >= 3:
             outdated.append(
@@ -103,4 +124,6 @@ def parse_brew_outdated(stdout):
                     "latest": parts[2].strip("()"),
                 }
             )
+        elif parts:
+            outdated.append({"name": parts[0], "current": "", "latest": ""})
     return outdated

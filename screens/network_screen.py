@@ -1,24 +1,25 @@
-"""Network interfaces and status screen."""
+"""Network interfaces and status panel."""
 
 import re
+
+from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer
-from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Button, DataTable, RichLog
-from textual import on
+from textual.widgets import Button, DataTable, RichLog, Static
+from rich.text import Text
+
+from screens.base_panel import BasePanel
+from utils.helpers import format_error, reset_table
 from utils.system_calls import run_command
 
 
-class NetworkScreen(Screen):
+class NetworkPanel(BasePanel):
     """Display network interfaces, Wi-Fi, and proxy settings."""
 
-    BINDINGS = [("r", "refresh", "Refresh")]
-
-    def compose(self):
-        yield Header()
+    def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Network Interfaces", classes="section-title"),
-            DataTable(id="net-table"),
+            DataTable(id="net-table", cursor_type="row"),
             Static("Wi-Fi Details", classes="section-title"),
             DataTable(id="wifi-table", show_cursor=False),
             Static("Proxy Settings", classes="section-title"),
@@ -29,119 +30,82 @@ class NetworkScreen(Screen):
             ),
             RichLog(id="net-output", highlight=True, markup=True),
         )
-        yield Footer()
 
-    def on_mount(self):
-        self._load_all()
 
-    def _load_all(self):
-        self._load_interfaces()
-        self._load_wifi()
-        self._load_proxies()
+    def load(self) -> None:
+        self.set_busy(True, "Loading network info...")
+        self._fetch_network()
 
-    def _load_interfaces(self):
-        table = self.query_one("#net-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("Interface")
-        table.add_column("Hardware Port")
-        table.add_column("IP Address")
-        table.add_column("Status")
+    @work(thread=True, exclusive=True, group="network")
+    def _fetch_network(self) -> None:
+        data = {"interfaces": [], "iface_err": None, "wifi": [], "proxies": [], "proxy_err": None}
 
-        # Get hardware ports
-        rc, out, _ = run_command("networksetup -listallhardwareports", timeout=10)
-        if rc != 0:
-            self._log("Failed to list network hardware")
-            return
-
+        rc, out, err = run_command(["networksetup", "-listallhardwareports"], timeout=10)
         ports = []
-        current_port = None
-        current_device = None
-        for line in out.split("\n"):
-            if line.startswith("Hardware Port:"):
-                current_port = line.split(":", 1)[1].strip()
-            elif line.startswith("Device:"):
-                current_device = line.split(":", 1)[1].strip()
-                if current_port and current_device:
-                    ports.append((current_port, current_device))
+        if rc != 0:
+            data["iface_err"] = format_error(rc, out, err)
+        else:
+            current_port = None
+            for line in out.split("\n"):
+                if line.startswith("Hardware Port:"):
+                    current_port = line.split(":", 1)[1].strip()
+                elif line.startswith("Device:") and current_port:
+                    device = line.split(":", 1)[1].strip()
+                    ports.append((current_port, device))
                     current_port = None
-                    current_device = None
 
-        for port, device in ports:
-            ip = self._get_ip(device)
-            status = self._get_iface_status(device)
-            table.add_row(device, port, ip, status)
+            wifi_iface = None
+            for port, device in ports:
+                ip, status = self._probe_iface(device)
+                data["interfaces"].append((device, port, ip, status))
+                if "Wi-Fi" in port or "AirPort" in port:
+                    wifi_iface = device
 
-    def _get_ip(self, iface):
-        rc, out, _ = run_command(f"ifconfig {iface}", timeout=5)
+            if wifi_iface:
+                rc2, out2, err2 = run_command(
+                    ["networksetup", "-getairportnetwork", wifi_iface], timeout=5
+                )
+                if rc2 == 0:
+                    m = re.search(r"Current Wi-Fi Network: (.+)", out2)
+                    data["wifi"].append(("SSID", m.group(1).strip() if m else out2.strip()))
+                else:
+                    data["wifi"].append(("Wi-Fi", format_error(rc2, out2, err2)))
+            else:
+                data["wifi"].append(("Wi-Fi", "No Wi-Fi hardware found"))
+
+        rc, out, err = run_command(["networksetup", "-listallnetworkservices"], timeout=10)
+        if rc != 0:
+            data["proxy_err"] = format_error(rc, out, err)
+        else:
+            services = [
+                s.strip()
+                for s in out.split("\n")
+                if s.strip() and not s.startswith("An asterisk")
+            ]
+            for svc in services[:5]:
+                http = self._get_proxy_for(svc, "webproxy")
+                https = self._get_proxy_for(svc, "securewebproxy")
+                socks = self._get_proxy_for(svc, "socksfirewallproxy")
+                data["proxies"].append((svc, http, https, socks))
+
+        self.app.call_from_thread(self._apply_network, data)
+
+    def _probe_iface(self, iface: str):
+        rc, out, _ = run_command(["ifconfig", iface], timeout=5)
+        ip = "N/A"
+        status = "Unknown"
         if rc == 0:
             m = re.search(r"inet (\S+)", out)
             if m:
-                return m.group(1)
-        return "N/A"
-
-    def _get_iface_status(self, iface):
-        rc, out, _ = run_command(f"ifconfig {iface}", timeout=5)
-        if rc == 0:
+                ip = m.group(1)
             if "status: active" in out:
-                return "Active"
+                status = "Active"
             elif "status: inactive" in out:
-                return "Inactive"
-        return "Unknown"
+                status = "Inactive"
+        return ip, status
 
-    def _load_wifi(self):
-        table = self.query_one("#wifi-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("Property")
-        table.add_column("Value")
-
-        # Find Wi-Fi interface
-        rc, out, _ = run_command("networksetup -listallhardwareports", timeout=10)
-        wifi_iface = None
-        if rc == 0:
-            lines = out.split("\n")
-            for i, line in enumerate(lines):
-                if "Wi-Fi" in line or "AirPort" in line:
-                    for j in range(i, min(i + 3, len(lines))):
-                        if lines[j].startswith("Device:"):
-                            wifi_iface = lines[j].split(":", 1)[1].strip()
-                            break
-
-        if wifi_iface:
-            rc2, out2, _ = run_command(f"networksetup -getairportnetwork {wifi_iface}", timeout=5)
-            if rc2 == 0:
-                m = re.search(r"Current Wi-Fi Network: (.+)", out2)
-                if m:
-                    table.add_row("SSID", m.group(1).strip())
-                else:
-                    table.add_row("SSID", out2.strip())
-            else:
-                table.add_row("Wi-Fi", "Not connected or unavailable")
-        else:
-            table.add_row("Wi-Fi", "No Wi-Fi hardware found")
-
-    def _load_proxies(self):
-        table = self.query_one("#proxy-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("Service")
-        table.add_column("HTTP Proxy")
-        table.add_column("HTTPS Proxy")
-        table.add_column("SOCKS")
-
-        rc, out, _ = run_command("networksetup -listallnetworkservices", timeout=10)
-        if rc != 0:
-            return
-        services = [s.strip() for s in out.split("\n") if s.strip() and not s.startswith("An asterisk")]
-        for svc in services[:5]:  # limit to 5 services
-            http = self._get_proxy_for(svc, "webproxy")
-            https = self._get_proxy_for(svc, "securewebproxy")
-            socks = self._get_proxy_for(svc, "socksfirewallproxy")
-            table.add_row(svc, http, https, socks)
-
-    def _get_proxy_for(self, service, proxy_type):
-        rc, out, _ = run_command(f"networksetup -get{proxy_type} '{service}'", timeout=5)
+    def _get_proxy_for(self, service: str, proxy_type: str) -> str:
+        rc, out, _ = run_command(["networksetup", f"-get{proxy_type}", service], timeout=5)
         if rc == 0 and "Enabled: Yes" in out:
             m = re.search(r"Server:\s*(\S+)", out)
             port = re.search(r"Port:\s*(\d+)", out)
@@ -149,13 +113,58 @@ class NetworkScreen(Screen):
                 return f"{m.group(1)}:{port.group(1) if port else '80'}"
         return "Disabled"
 
-    def action_refresh(self):
-        self._load_all()
+    def _apply_network(self, data: dict) -> None:
+        net = reset_table(
+            self.query_one("#net-table", DataTable),
+            "Interface",
+            "Hardware Port",
+            "IP Address",
+            "Status",
+            cursor_type="row",
+        )
+        if data["iface_err"]:
+            self._log(data["iface_err"])
+            net.add_row("—", data["iface_err"], "N/A", "—")
+        elif not data["interfaces"]:
+            net.add_row("—", "No interfaces found", "N/A", "—")
+        else:
+            for device, port, ip, status in data["interfaces"]:
+                if status == "Active":
+                    status_cell = Text(status, style="green")
+                elif status == "Inactive":
+                    status_cell = Text(status, style="dim")
+                else:
+                    status_cell = Text(status)
+                net.add_row(device, port, ip, status_cell)
 
-    def _log(self, msg):
-        log = self.query_one("#net-output", RichLog)
-        log.write(msg)
+        wifi = reset_table(self.query_one("#wifi-table", DataTable), "Property", "Value")
+        for prop, value in data["wifi"]:
+            wifi.add_row(prop, value)
+        if wifi.row_count == 0:
+            wifi.add_row("Wi-Fi", "Unavailable")
+
+        proxy = reset_table(
+            self.query_one("#proxy-table", DataTable),
+            "Service",
+            "HTTP Proxy",
+            "HTTPS Proxy",
+            "SOCKS",
+        )
+        if data["proxy_err"]:
+            proxy.add_row(data["proxy_err"], "", "", "")
+        elif not data["proxies"]:
+            proxy.add_row("No network services", "", "", "")
+        else:
+            for row in data["proxies"]:
+                proxy.add_row(*row)
+
+        self.set_busy(False)
+        self._loaded_once = True
 
     @on(Button.Pressed, "#net-refresh")
-    def _on_refresh(self):
-        self._load_all()
+    def _on_refresh(self) -> None:
+        self.load()
+
+
+# Backward-compatible alias
+NetworkScreen = NetworkPanel

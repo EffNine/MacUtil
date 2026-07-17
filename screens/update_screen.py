@@ -1,24 +1,24 @@
-"""Software update screen."""
+"""Software update panel."""
 
-import re
+from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer
-from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Button, DataTable, RichLog
-from textual import on
+from textual.widgets import Button, DataTable, RichLog, Static
+
+from screens.base_panel import BasePanel
+from screens.confirm_dialog import ConfirmDialog
+from utils.helpers import format_error, reset_table, selected_row
+from utils.parser import parse_softwareupdate_list
 from utils.system_calls import run_command
 
 
-class UpdateScreen(Screen):
+class UpdatePanel(BasePanel):
     """Check and install macOS software updates."""
 
-    BINDINGS = [("r", "refresh", "Refresh")]
-
-    def compose(self):
-        yield Header()
+    def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Software Updates", classes="section-title"),
-            DataTable(id="update-table"),
+            DataTable(id="update-table", cursor_type="row"),
             Horizontal(
                 Button("Check Again", id="update-check", variant="primary"),
                 Button("Install All", id="update-install-all", variant="warning"),
@@ -27,80 +27,117 @@ class UpdateScreen(Screen):
             ),
             RichLog(id="update-output", highlight=True, markup=True),
         )
-        yield Footer()
 
-    def on_mount(self):
-        self._check_updates()
 
-    def _check_updates(self):
-        table = self.query_one("#update-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("Name")
-        table.add_column("Version")
-        table.add_column("Size")
+    def load(self) -> None:
+        self.set_busy(True, "Checking for updates...")
+        self._fetch_updates()
 
-        self._log("Checking for updates...")
-        rc, out, err = run_command("softwareupdate -l", timeout=60)
+    @work(thread=True, exclusive=True, group="updates")
+    def _fetch_updates(self) -> None:
+        rc, out, err = run_command(["softwareupdate", "-l"], timeout=60)
         if rc != 0:
-            self._log(f"Check failed: {err or out}")
+            self.app.call_from_thread(self._apply_updates, None, format_error(rc, out, err))
             return
+        updates = parse_softwareupdate_list(out)
+        self.app.call_from_thread(self._apply_updates, updates, None)
 
-        found = False
-        for line in out.split("\n"):
-            m = re.match(r"\s*\*\s*(.*?)\s+\(([^)]+)\)", line)
-            if m:
-                name = m.group(1).strip()
-                version = m.group(2).strip()
-                table.add_row(name, version, "")
-                found = True
-            elif "recommended" in line.lower() or "Label:" in line:
-                m2 = re.match(r"\s*Label:\s*(.+?)\s+\(([^)]+)\)", line)
-                if m2:
-                    table.add_row(m2.group(1).strip(), m2.group(2).strip(), "")
-                    found = True
-
-        if not found:
-            self._log("No updates available, or check failed to parse results")
+    def _apply_updates(self, updates, error: str | None) -> None:
+        table = reset_table(
+            self.query_one("#update-table", DataTable),
+            "Name",
+            "Version",
+            "Size",
+            cursor_type="row",
+        )
+        if error:
+            self._log(error)
+            table.add_row(error, "", "")
+            if "not found" not in error.lower():
+                self.notify_err("Update check failed")
+        elif not updates:
+            self._log("No updates available")
             table.add_row("No updates available", "", "")
+        else:
+            for u in updates:
+                table.add_row(u["name"], u["version"], "—")
+            self._log(f"Found {len(updates)} update(s)")
+        self.set_busy(False)
+        self._loaded_once = True
 
     def _get_selected_label(self):
-        table = self.query_one("#update-table", DataTable)
-        if table.cursor_type == "row" and table.cursor_row is not None:
-            row = table.get_row_at(table.cursor_row)
-            if row:
-                return str(row[0])
-        return None
-
-    def action_refresh(self):
-        self._check_updates()
-
-    def _log(self, msg):
-        log = self.query_one("#update-output", RichLog)
-        log.write(msg)
+        row = selected_row(self.query_one("#update-table", DataTable))
+        if not row:
+            return None
+        name = str(row[0])
+        if not name or name in ("No updates available", "—"):
+            return None
+        if name.startswith("Command not found") or name.startswith("Command timed out"):
+            return None
+        return name
 
     @on(Button.Pressed, "#update-check")
-    def _on_check(self):
-        self._check_updates()
+    def _on_check(self) -> None:
+        self.load()
 
     @on(Button.Pressed, "#update-install-all")
-    def _on_install_all(self):
-        self._log("Installing all updates (this may take a while)...")
-        rc, out, err = run_command("softwareupdate -i -a", timeout=300)
-        if rc == 0:
-            self._log("All updates installed successfully")
-        else:
-            self._log(f"Installation output: {out or err}")
+    def _on_install_all(self) -> None:
+        def _confirmed(ok: bool) -> None:
+            if not ok:
+                return
+            self.set_busy(True, "Installing all updates (this may take a while)...")
+            self._run_install(["softwareupdate", "-i", "-a"], "All updates installed")
+
+        self.app.push_screen(
+            ConfirmDialog(
+                "Install all available software updates?",
+                title="Install All Updates",
+                confirm_label="Install All",
+            ),
+            _confirmed,
+        )
 
     @on(Button.Pressed, "#update-install-sel")
-    def _on_install_selected(self):
+    def _on_install_selected(self) -> None:
         label = self._get_selected_label()
         if not label:
             self._log("No update selected")
             return
-        self._log(f"Installing {label}...")
-        rc, out, err = run_command(f"softwareupdate -i '{label}'", timeout=300)
-        if rc == 0:
-            self._log(f"Installed {label}")
-        else:
-            self._log(f"Install output: {out or err}")
+
+        def _confirmed(ok: bool) -> None:
+            if not ok:
+                return
+            self.set_busy(True, f"Installing {label}...")
+            self._run_install(["softwareupdate", "-i", label], f"Installed {label}")
+
+        self.app.push_screen(
+            ConfirmDialog(
+                f"Install update '{label}'?",
+                title="Install Update",
+                confirm_label="Install",
+            ),
+            _confirmed,
+        )
+
+    @work(thread=True, exclusive=True, group="update-install")
+    def _run_install(self, cmd, success_msg) -> None:
+        rc, out, err = run_command(cmd, timeout=300)
+
+        def _done() -> None:
+            if rc == 0:
+                self._log(success_msg)
+                if out.strip():
+                    self._log(out.strip())
+                self.notify_ok(success_msg)
+            else:
+                msg = format_error(rc, out, err)
+                self._log(f"Installation output: {msg}")
+                self.notify_err("Installation failed or incomplete")
+            self.set_busy(False)
+            self.load()
+
+        self.app.call_from_thread(_done)
+
+
+# Backward-compatible alias
+UpdateScreen = UpdatePanel

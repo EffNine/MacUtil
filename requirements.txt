@@ -1,2 +1,1 @@
-textual>=0.52.0
-pyperclip
+textual>=0.80.0,<9

@@ -1,84 +1,78 @@
-"""Security settings screen."""
+"""Security settings panel."""
 
+from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import ScrollableContainer
-from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Button, DataTable
-from textual import on
+from textual.widgets import Button, DataTable, Static
+
+from screens.base_panel import BasePanel
+from utils.helpers import format_error, reset_table
 from utils.system_calls import run_command
 
 
-class SecurityScreen(Screen):
+class SecurityPanel(BasePanel):
     """Display macOS security settings."""
 
-    BINDINGS = [("r", "refresh", "Refresh")]
-
-    def compose(self):
-        yield Header()
+    def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Security Settings", classes="section-title"),
             DataTable(id="sec-table", show_cursor=False),
             Button("Refresh", id="sec-refresh", variant="primary"),
         )
-        yield Footer()
 
-    def on_mount(self):
-        self._load_security()
 
-    def _load_security(self):
-        table = self.query_one("#sec-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("Setting")
-        table.add_column("Status")
+    def load(self) -> None:
+        self.set_busy(True)
+        self._fetch_security()
 
-        # FileVault
-        rc, out, _ = run_command("fdesetup status", timeout=10)
-        if rc == 0:
-            table.add_row("FileVault", out.strip())
-        else:
-            table.add_row("FileVault", "N/A (requires admin)")
+    @work(thread=True, exclusive=True, group="security")
+    def _fetch_security(self) -> None:
+        rows = []
 
-        # Firewall
-        rc, out, _ = run_command(
-            "defaults read /Library/Preferences/com.apple.alf globalstate",
+        rc, out, err = run_command(["fdesetup", "status"], timeout=10)
+        rows.append(("FileVault", out.strip() if rc == 0 else format_error(rc, out, err) or "N/A"))
+
+        rc, out, err = run_command(
+            ["defaults", "read", "/Library/Preferences/com.apple.alf", "globalstate"],
             timeout=5,
         )
         if rc == 0:
             state = out.strip()
             if state == "1":
-                table.add_row("Firewall", "Enabled")
+                rows.append(("Firewall", "Enabled"))
             elif state == "0":
-                table.add_row("Firewall", "Disabled")
+                rows.append(("Firewall", "Disabled"))
             else:
-                table.add_row("Firewall", state)
+                rows.append(("Firewall", state))
         else:
-            table.add_row("Firewall", "N/A")
+            rows.append(("Firewall", format_error(rc, out, err) or "N/A"))
 
-        # Gatekeeper
-        rc, out, _ = run_command("spctl --status", timeout=5)
-        if rc == 0:
-            table.add_row("Gatekeeper", out.strip())
-        else:
-            table.add_row("Gatekeeper", "N/A")
+        rc, out, err = run_command(["spctl", "--status"], timeout=5)
+        rows.append(("Gatekeeper", out.strip() if rc == 0 else format_error(rc, out, err) or "N/A"))
 
-        # SIP
-        rc, out, _ = run_command("csrutil status", timeout=10)
-        if rc == 0:
-            table.add_row("SIP (System Integrity)", out.strip())
-        else:
-            table.add_row("SIP (System Integrity)", "N/A")
+        rc, out, err = run_command(["csrutil", "status"], timeout=10)
+        rows.append(
+            ("SIP (System Integrity)", out.strip() if rc == 0 else format_error(rc, out, err) or "N/A")
+        )
 
-        # SSH / Remote Login
-        rc, out, _ = run_command("systemsetup -getremotelogin", timeout=10)
-        if rc == 0:
-            table.add_row("Remote Login", out.strip())
-        else:
-            table.add_row("Remote Login", "N/A")
+        rc, out, err = run_command(["systemsetup", "-getremotelogin"], timeout=10)
+        rows.append(
+            ("Remote Login", out.strip() if rc == 0 else format_error(rc, out, err) or "N/A")
+        )
 
-    def action_refresh(self):
-        self._load_security()
+        self.app.call_from_thread(self._apply_security, rows)
+
+    def _apply_security(self, rows) -> None:
+        table = reset_table(self.query_one("#sec-table", DataTable), "Setting", "Status")
+        for setting, status in rows:
+            table.add_row(setting, status)
+        self.set_busy(False)
+        self._loaded_once = True
 
     @on(Button.Pressed, "#sec-refresh")
-    def _on_refresh(self):
-        self._load_security()
+    def _on_refresh(self) -> None:
+        self.load()
+
+
+# Backward-compatible alias
+SecurityScreen = SecurityPanel
