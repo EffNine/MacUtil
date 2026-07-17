@@ -1,23 +1,24 @@
-"""Process list and management screen."""
+"""Process list and management panel."""
 
 import os
 import signal
-import re
+
+from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical, ScrollableContainer
-from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Button, DataTable, Input, RichLog, Label
-from textual import on
+from textual.containers import Horizontal, ScrollableContainer
+from textual.widgets import Button, DataTable, Input, RichLog, Static
+
+from screens.base_panel import BasePanel
+from screens.confirm_dialog import ConfirmDialog, SignalDialog
+from utils.helpers import format_error, reset_table, selected_row
+from utils.parser import parse_ps_output
 from utils.system_calls import run_command
 
 
-class ProcessScreen(Screen):
+class ProcessPanel(BasePanel):
     """List, search, and manage processes."""
 
-    BINDINGS = [("r", "refresh", "Refresh")]
-
-    def compose(self):
-        yield Header()
+    def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Processes", classes="section-title"),
             Horizontal(
@@ -28,108 +29,152 @@ class ProcessScreen(Screen):
                 Button("Refresh", id="proc-refresh", variant="primary"),
                 classes="button-row",
             ),
-            DataTable(id="proc-table"),
+            DataTable(id="proc-table", cursor_type="row"),
             RichLog(id="proc-output", highlight=True, markup=True),
         )
-        yield Footer()
 
-    def on_mount(self):
-        self._load_processes()
+    def on_mount(self) -> None:
+        self.ensure_loaded()
 
-    def _load_processes(self, search_term=None):
-        table = self.query_one("#proc-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("PID", width=8)
-        table.add_column("User", width=12)
-        table.add_column("CPU%", width=8)
-        table.add_column("MEM%", width=8)
-        table.add_column("Command")
+    def load(self) -> None:
+        search = ""
+        try:
+            search = self.query_one("#proc-search", Input).value.strip()
+        except Exception:
+            pass
+        self.set_busy(True, "Loading processes...")
+        self._fetch_processes(search or None)
 
-        rc, out, _ = run_command("ps -eo pid,user,%cpu,%mem,comm -r", timeout=10)
+    @work(thread=True, exclusive=True, group="process")
+    def _fetch_processes(self, search_term: str | None = None) -> None:
+        # macOS BSD ps supports -r (CPU sort); Linux falls back without it.
+        rc, out, err = run_command(["ps", "-eo", "pid,user,%cpu,%mem,comm", "-r"], timeout=10)
+        if rc != 0 or len(out.strip().splitlines()) <= 1:
+            rc, out, err = run_command(["ps", "-eo", "pid,user,%cpu,%mem,comm"], timeout=10)
         if rc != 0:
-            self._log("Failed to list processes")
+            self.app.call_from_thread(
+                self._apply_processes, None, format_error(rc, out, err)
+            )
             return
+        records = parse_ps_output(out)
+        if search_term:
+            term = search_term.lower()
+            records = [
+                r
+                for r in records
+                if term in r["COMMAND"].lower()
+                or term in r["PID"]
+                or term in r["USER"].lower()
+            ]
+        self.app.call_from_thread(self._apply_processes, records, None)
 
-        lines = out.strip().split("\n")
-        for line in lines[1:]:  # skip header
-            parts = line.strip().split(maxsplit=4)
-            if len(parts) < 5:
-                continue
-            pid, user, cpu, mem, cmd = parts
-            if search_term:
-                if search_term not in cmd and search_term not in pid and search_term.lower() not in user.lower():
-                    continue
-            table.add_row(pid, user, cpu, mem, cmd)
+    def _apply_processes(self, records, error: str | None) -> None:
+        table = reset_table(
+            self.query_one("#proc-table", DataTable),
+            ("PID", {"width": 8}),
+            ("User", {"width": 12}),
+            ("CPU%", {"width": 8}),
+            ("MEM%", {"width": 8}),
+            "Command",
+            cursor_type="row",
+        )
+        if error:
+            self._log(error)
+            table.add_row("—", "—", "—", "—", error)
+        elif not records:
+            table.add_row("—", "—", "—", "—", "No processes found")
+        else:
+            for r in records:
+                table.add_row(r["PID"], r["USER"], r["%CPU"], r["%MEM"], r["COMMAND"])
+        self.set_busy(False)
+        self._loaded_once = True
 
     def _get_selected_pid(self):
-        table = self.query_one("#proc-table", DataTable)
-        if table.cursor_type == "row" and table.cursor_row is not None:
-            row = table.get_row_at(table.cursor_row)
-            if row:
-                try:
-                    return int(row[0])
-                except ValueError:
-                    pass
-        return None
+        row = selected_row(self.query_one("#proc-table", DataTable))
+        if not row:
+            return None
+        try:
+            return int(str(row[0]))
+        except ValueError:
+            return None
 
-    def action_refresh(self):
-        self._load_processes()
-
-    def _log(self, msg):
-        log = self.query_one("#proc-output", RichLog)
-        log.write(msg)
+    def _send_signal(self, pid: int, sig: int, label: str) -> None:
+        try:
+            os.kill(pid, sig)
+            msg = f"Sent {label} to PID {pid}"
+            self._log(msg)
+            self.notify_ok(msg)
+            self.load()
+        except ProcessLookupError:
+            self._log(f"PID {pid} not found")
+            self.notify_err(f"PID {pid} not found")
+        except PermissionError:
+            self._log(f"Permission denied to signal PID {pid}")
+            self.notify_err("Permission denied")
 
     @on(Input.Submitted, "#proc-search")
-    def _on_search(self, event):
-        self._load_processes(search_term=event.value.strip())
+    def _on_search(self, event: Input.Submitted) -> None:
+        self.set_busy(True)
+        self._fetch_processes(event.value.strip() or None)
 
     @on(Button.Pressed, "#proc-refresh")
-    def _on_refresh(self):
-        search = self.query_one("#proc-search", Input)
-        self._load_processes(search_term=search.value.strip() or None)
+    def _on_refresh(self) -> None:
+        self.load()
 
     @on(Button.Pressed, "#proc-kill")
-    def _on_kill(self):
+    def _on_kill(self) -> None:
         pid = self._get_selected_pid()
         if pid is None:
             self._log("No process selected")
             return
-        try:
-            os.kill(pid, signal.SIGTERM)
-            self._log(f"Sent SIGTERM to PID {pid}")
-        except ProcessLookupError:
-            self._log(f"PID {pid} not found")
-        except PermissionError:
-            self._log(f"Permission denied to kill PID {pid}")
+
+        def _confirmed(ok: bool) -> None:
+            if ok:
+                self._send_signal(pid, signal.SIGTERM, "SIGTERM")
+
+        self.app.push_screen(
+            ConfirmDialog(
+                f"Send SIGTERM to PID {pid}?",
+                title="Kill Process",
+                confirm_label="Send TERM",
+            ),
+            _confirmed,
+        )
 
     @on(Button.Pressed, "#proc-forcekill")
-    def _on_forcekill(self):
+    def _on_forcekill(self) -> None:
         pid = self._get_selected_pid()
         if pid is None:
             self._log("No process selected")
             return
-        try:
-            os.kill(pid, signal.SIGKILL)
-            self._log(f"Sent SIGKILL to PID {pid}")
-        except ProcessLookupError:
-            self._log(f"PID {pid} not found")
-        except PermissionError:
-            self._log(f"Permission denied to kill PID {pid}")
+
+        def _confirmed(ok: bool) -> None:
+            if ok:
+                self._send_signal(pid, signal.SIGKILL, "SIGKILL")
+
+        self.app.push_screen(
+            ConfirmDialog(
+                f"Force kill PID {pid} with SIGKILL?",
+                title="Force Kill",
+                confirm_label="Force Kill",
+            ),
+            _confirmed,
+        )
 
     @on(Button.Pressed, "#proc-signal")
-    def _on_signal(self):
+    def _on_signal(self) -> None:
         pid = self._get_selected_pid()
         if pid is None:
             self._log("No process selected")
             return
-        # For simplicity, prompt via log — in real app use a modal
-        self._log(f"Available signals: 1(HUP), 2(INT), 3(QUIT), 9(KILL), 15(TERM), 19(STOP), 18(CONT)")
-        self._log("Use os.kill(pid, sig) — custom signal input not implemented in TUI; using SIGTERM")
-        try:
-            os.kill(pid, signal.SIGTERM)
-            self._log(f"Sent SIGTERM to PID {pid}")
-        except ProcessLookupError:
-            self._log(f"PID {pid} not found")
-        except PermissionError:
-            self._log(f"Permission denied")
+
+        def _picked(sig: int | None) -> None:
+            if sig is None:
+                return
+            self._send_signal(pid, sig, f"signal {sig}")
+
+        self.app.push_screen(SignalDialog(), _picked)
+
+
+# Backward-compatible alias
+ProcessScreen = ProcessPanel

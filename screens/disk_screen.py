@@ -1,24 +1,24 @@
-"""Disk and volume management screen."""
+"""Disk and volume management panel."""
 
-import re
+from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer
-from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Button, DataTable, RichLog
-from textual import on
+from textual.widgets import Button, DataTable, RichLog, Static
+
+from screens.base_panel import BasePanel
+from screens.confirm_dialog import ConfirmDialog
+from utils.helpers import format_error, reset_table, selected_row
+from utils.parser import parse_diskutil_list
 from utils.system_calls import run_command
 
 
-class DiskScreen(Screen):
+class DiskPanel(BasePanel):
     """List and manage disks/volumes."""
 
-    BINDINGS = [("r", "refresh", "Refresh")]
-
-    def compose(self):
-        yield Header()
+    def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Disks & Volumes", classes="section-title"),
-            DataTable(id="disk-table"),
+            DataTable(id="disk-table", cursor_type="row"),
             Horizontal(
                 Button("Mount", id="disk-mount", variant="default"),
                 Button("Unmount", id="disk-unmount", variant="warning"),
@@ -29,122 +29,149 @@ class DiskScreen(Screen):
             ),
             RichLog(id="disk-output", highlight=True, markup=True),
         )
-        yield Footer()
 
-    def on_mount(self):
-        # on_mount may not fire for inactive tabs; _load_disks is also
-        # triggered by TabActivated in the parent app.
-        self._load_disks()
+    def on_mount(self) -> None:
+        self.ensure_loaded()
 
-    def _load_disks(self):
-        table = self.query_one("#disk-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("Identifier")
-        table.add_column("Type")
-        table.add_column("Name")
-        table.add_column("Size")
+    def load(self) -> None:
+        self.set_busy(True, "Loading disks...")
+        self._fetch_disks()
 
-        rc, out, _ = run_command("diskutil list", timeout=10)
+    @work(thread=True, exclusive=True, group="disk")
+    def _fetch_disks(self) -> None:
+        rc, out, err = run_command(["diskutil", "list"], timeout=10)
         if rc != 0:
-            self._log("Failed to list disks")
+            self.app.call_from_thread(self._apply_disks, None, format_error(rc, out, err))
             return
+        devices = parse_diskutil_list(out)
+        self.app.call_from_thread(self._apply_disks, devices, None)
 
-        for line in out.split("\n"):
-            # Format: "   N:  TYPE  NAME...  SIZE  IDENTIFIER"
-            m = re.match(r"^\s+\d+:\s+(\S+)\s+(.*)$", line)
-            if not m:
-                continue
-            dtype = m.group(1)
-            rest = m.group(2).strip()
-            # rest = "NAME...  SIZE  IDENTIFIER" — split on last 2 whitespace tokens
-            parts = rest.rsplit(maxsplit=2)
-            if len(parts) < 3:
-                continue
-            name = parts[0]
-            size = parts[1]
-            ident = parts[2]
-            table.add_row(ident, dtype, name, size)
-
-    def _get_disk_name(self, identifier):
-        rc, out, _ = run_command(f"diskutil info {identifier}", timeout=5)
-        if rc == 0:
-            for line in out.split("\n"):
-                if "Device / Media Name:" in line:
-                    return line.split(":", 1)[1].strip()
-        return identifier
+    def _apply_disks(self, devices, error: str | None) -> None:
+        table = reset_table(
+            self.query_one("#disk-table", DataTable),
+            "Identifier",
+            "Type",
+            "Name",
+            "Size",
+            cursor_type="row",
+        )
+        if error:
+            self._log(error)
+            table.add_row("—", "—", error, "—")
+        elif not devices:
+            table.add_row("—", "—", "No disks found", "—")
+        else:
+            for d in devices:
+                table.add_row(d["identifier"], d["type"], d["name"], d["size"])
+        self.set_busy(False)
+        self._loaded_once = True
 
     def _get_selected_identifier(self):
-        table = self.query_one("#disk-table", DataTable)
-        if table.cursor_type == "row" and table.cursor_row is not None:
-            row = table.get_row_at(table.cursor_row)
-            if row:
-                return str(row[0])
+        row = selected_row(self.query_one("#disk-table", DataTable))
+        if row and str(row[0]) not in ("—", ""):
+            return str(row[0])
         return None
 
-    def _load_data(self):
-        self._load_disks()
-
-    def action_refresh(self):
-        self._load_disks()
-
-    def _log(self, msg):
-        log = self.query_one("#disk-output", RichLog)
-        log.write(msg)
-
     @on(Button.Pressed, "#disk-refresh")
-    def _on_refresh(self):
-        self._load_disks()
+    def _on_refresh(self) -> None:
+        self.load()
 
     @on(Button.Pressed, "#disk-mount")
-    def _on_mount(self):
+    def _on_mount(self) -> None:
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
             return
-        rc, out, err = run_command(f"diskutil mount {ident}", timeout=10)
-        if rc == 0:
-            self._log(f"Mounted {ident}")
-        else:
-            self._log(f"Mount failed: {err or out}")
-        self._load_disks()
+        self.set_busy(True, f"Mounting {ident}...")
+        self._run_disk_action(["diskutil", "mount", ident], f"Mounted {ident}", "Mount failed")
 
     @on(Button.Pressed, "#disk-unmount")
-    def _on_unmount(self):
+    def _on_unmount(self) -> None:
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
             return
-        rc, out, err = run_command(f"diskutil unmount {ident}", timeout=10)
-        if rc == 0:
-            self._log(f"Unmounted {ident}")
-        else:
-            self._log(f"Unmount failed: {err or out}")
-        self._load_disks()
+
+        def _confirmed(ok: bool) -> None:
+            if not ok:
+                return
+            self.set_busy(True, f"Unmounting {ident}...")
+            self._run_disk_action(
+                ["diskutil", "unmount", ident],
+                f"Unmounted {ident}",
+                "Unmount failed",
+            )
+
+        self.app.push_screen(
+            ConfirmDialog(f"Unmount {ident}?", title="Unmount Volume", confirm_label="Unmount"),
+            _confirmed,
+        )
 
     @on(Button.Pressed, "#disk-verify")
-    def _on_verify(self):
+    def _on_verify(self) -> None:
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
             return
-        self._log(f"Verifying {ident}...")
-        rc, out, err = run_command(f"diskutil verifyVolume {ident}", timeout=60)
-        if rc == 0:
-            self._log(f"Verify OK: {out.strip()}")
-        else:
-            self._log(f"Verify issues: {err or out}")
+        self.set_busy(True, f"Verifying {ident}...")
+        self._run_disk_action(
+            ["diskutil", "verifyVolume", ident],
+            None,
+            "Verify issues",
+            timeout=60,
+            reload=False,
+            show_stdout=True,
+        )
 
     @on(Button.Pressed, "#disk-info")
-    def _on_info(self):
+    def _on_info(self) -> None:
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
             return
-        rc, out, err = run_command(f"diskutil info {ident}", timeout=10)
-        if rc == 0:
-            self._log(f"--- Info for {ident} ---")
-            for line in out.split("\n"):
-                self._log(line)
-        else:
-            self._log(f"Info failed: {err or out}")
+        self.set_busy(True, f"Fetching info for {ident}...")
+        self._run_disk_action(
+            ["diskutil", "info", ident],
+            None,
+            "Info failed",
+            reload=False,
+            show_stdout=True,
+            header=f"--- Info for {ident} ---",
+        )
+
+    @work(thread=True, exclusive=True, group="disk-action")
+    def _run_disk_action(
+        self,
+        cmd,
+        success_msg,
+        fail_prefix,
+        timeout=10,
+        reload=True,
+        show_stdout=False,
+        header=None,
+    ) -> None:
+        rc, out, err = run_command(cmd, timeout=timeout)
+
+        def _done() -> None:
+            if header:
+                self._log(header)
+            if rc == 0:
+                if success_msg:
+                    self._log(success_msg)
+                    self.notify_ok(success_msg)
+                if show_stdout and out:
+                    for line in out.split("\n"):
+                        self._log(line)
+            else:
+                msg = f"{fail_prefix}: {format_error(rc, out, err)}"
+                self._log(msg)
+                self.notify_err(fail_prefix)
+            self.set_busy(False)
+            if reload:
+                self.load()
+
+        self.app.call_from_thread(_done)
+
+
+# Backward-compatible alias
+DiskScreen = DiskPanel

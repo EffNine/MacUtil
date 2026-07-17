@@ -2,7 +2,7 @@
 
 from textual.app import ComposeResult
 from textual.screen import Screen
-from textual.widgets import Static, Label
+from textual.widgets import Static
 from textual.containers import Center, Middle
 
 
@@ -36,19 +36,35 @@ class SplashScreen(Screen):
     }
     """
 
-    def compose(self):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._anim_timer = None
+
+    def compose(self) -> ComposeResult:
         with Center():
             with Middle():
                 yield Static("MacUtilTUI", id="splash-title")
                 yield Static("macOS System Utility", id="splash-subtitle")
                 yield Static("Loading...", id="splash-loading")
 
-    def on_mount(self):
-        self.set_interval(0.5, self._animate)
+    def on_mount(self) -> None:
+        self._anim_timer = self.set_interval(0.5, self._animate)
 
-    def _animate(self):
-        dots = self.query_one("#splash-loading", Static)
-        current = dots.renderable
+    def on_unmount(self) -> None:
+        self._stop_animation()
+
+    def _stop_animation(self) -> None:
+        if self._anim_timer is not None:
+            self._anim_timer.stop()
+            self._anim_timer = None
+
+    def _animate(self) -> None:
+        try:
+            dots = self.query_one("#splash-loading", Static)
+        except Exception:
+            self._stop_animation()
+            return
+        current = str(dots.renderable)
         if current == "Loading...":
             dots.update("Loading.")
         elif current == "Loading.":

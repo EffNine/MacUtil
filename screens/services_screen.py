@@ -1,24 +1,24 @@
-"""Launchd services management screen."""
+"""Launchd services management panel."""
 
-import re
+from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer
-from textual.screen import Screen
-from textual.widgets import Header, Footer, Static, Button, DataTable, RichLog
-from textual import on
+from textual.widgets import Button, DataTable, RichLog, Static
+from rich.text import Text
+
+from screens.base_panel import BasePanel
+from screens.confirm_dialog import ConfirmDialog
+from utils.helpers import format_error, reset_table, selected_row
 from utils.system_calls import run_command
 
 
-class ServicesScreen(Screen):
+class ServicesPanel(BasePanel):
     """List and manage launchd services."""
 
-    BINDINGS = [("r", "refresh", "Refresh")]
-
-    def compose(self):
-        yield Header()
+    def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Services (launchd)", classes="section-title"),
-            DataTable(id="svc-table"),
+            DataTable(id="svc-table", cursor_type="row"),
             Horizontal(
                 Button("Start", id="svc-start", variant="default"),
                 Button("Stop", id="svc-stop", variant="warning"),
@@ -27,74 +27,106 @@ class ServicesScreen(Screen):
             ),
             RichLog(id="svc-output", highlight=True, markup=True),
         )
-        yield Footer()
 
-    def on_mount(self):
-        self._load_services()
+    def on_mount(self) -> None:
+        self.ensure_loaded()
 
-    def _load_services(self):
-        table = self.query_one("#svc-table", DataTable)
-        table.clear()
-        table.columns.clear()
-        table.add_column("PID")
-        table.add_column("Status")
-        table.add_column("Label")
+    def load(self) -> None:
+        self.set_busy(True, "Loading services...")
+        self._fetch_services()
 
-        rc, out, _ = run_command("launchctl list", timeout=10)
+    @work(thread=True, exclusive=True, group="services")
+    def _fetch_services(self) -> None:
+        rc, out, err = run_command(["launchctl", "list"], timeout=10)
         if rc != 0:
-            self._log("Failed to list services")
+            self.app.call_from_thread(self._apply_services, None, format_error(rc, out, err))
             return
-
+        rows = []
         for line in out.strip().split("\n"):
             parts = line.strip().split()
-            if len(parts) >= 3:
+            if len(parts) >= 3 and parts[0] != "PID":
                 pid = parts[0] if parts[0] != "-" else "—"
-                status = parts[1] if parts[1] != "-" else "0"
                 label = parts[2]
                 status_str = "Running" if pid != "—" else "Stopped"
-                table.add_row(pid, status_str, label)
+                rows.append((pid, status_str, label))
+        self.app.call_from_thread(self._apply_services, rows, None)
+
+    def _apply_services(self, rows, error: str | None) -> None:
+        table = reset_table(
+            self.query_one("#svc-table", DataTable),
+            "PID",
+            "Status",
+            "Label",
+            cursor_type="row",
+        )
+        if error:
+            self._log(error)
+            table.add_row("—", "Error", error)
+        elif not rows:
+            table.add_row("—", "—", "No services found")
+        else:
+            for pid, status, label in rows:
+                style = "green" if status == "Running" else "red"
+                table.add_row(pid, Text(status, style=style), label)
+        self.set_busy(False)
+        self._loaded_once = True
 
     def _get_selected_label(self):
-        table = self.query_one("#svc-table", DataTable)
-        if table.cursor_type == "row" and table.cursor_row is not None:
-            row = table.get_row_at(table.cursor_row)
-            if row:
-                return str(row[2])
+        row = selected_row(self.query_one("#svc-table", DataTable))
+        if row and len(row) >= 3:
+            return str(row[2])
         return None
 
-    def action_refresh(self):
-        self._load_services()
-
-    def _log(self, msg):
-        log = self.query_one("#svc-output", RichLog)
-        log.write(msg)
-
     @on(Button.Pressed, "#svc-refresh")
-    def _on_refresh(self):
-        self._load_services()
+    def _on_refresh(self) -> None:
+        self.load()
 
     @on(Button.Pressed, "#svc-start")
-    def _on_start(self):
+    def _on_start(self) -> None:
         label = self._get_selected_label()
         if not label:
             self._log("No service selected")
             return
-        rc, out, err = run_command(f"launchctl start {label}", timeout=10)
-        if rc == 0:
-            self._log(f"Started {label}")
-        else:
-            self._log(f"Failed to start {label}: {err or out}")
-        self._load_services()
+        self.set_busy(True, f"Starting {label}...")
+        self._run_svc_action(["launchctl", "start", label], f"Started {label}", "Failed to start")
 
     @on(Button.Pressed, "#svc-stop")
-    def _on_stop(self):
+    def _on_stop(self) -> None:
         label = self._get_selected_label()
         if not label:
             self._log("No service selected")
             return
-        rc, out, err = run_command(f"launchctl stop {label}", timeout=10)
-        if rc == 0:
-            self._log(f"Stopped {label}")
-        else:
-            self._log(f"Failed to stop {label}: {err or out}")
-        self._load_services()
+
+        def _confirmed(ok: bool) -> None:
+            if not ok:
+                return
+            self.set_busy(True, f"Stopping {label}...")
+            self._run_svc_action(
+                ["launchctl", "stop", label], f"Stopped {label}", "Failed to stop"
+            )
+
+        self.app.push_screen(
+            ConfirmDialog(f"Stop service {label}?", title="Stop Service", confirm_label="Stop"),
+            _confirmed,
+        )
+
+    @work(thread=True, exclusive=True, group="svc-action")
+    def _run_svc_action(self, cmd, success_msg, fail_prefix) -> None:
+        rc, out, err = run_command(cmd, timeout=10)
+
+        def _done() -> None:
+            if rc == 0:
+                self._log(success_msg)
+                self.notify_ok(success_msg)
+            else:
+                msg = f"{fail_prefix}: {format_error(rc, out, err)}"
+                self._log(msg)
+                self.notify_err(fail_prefix)
+            self.set_busy(False)
+            self.load()
+
+        self.app.call_from_thread(_done)
+
+
+# Backward-compatible alias
+ServicesScreen = ServicesPanel

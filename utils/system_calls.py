@@ -1,8 +1,8 @@
 """Safe subprocess wrapper for all macOS command execution."""
 
+import logging
 import shlex
 import subprocess
-import logging
 
 logger = logging.getLogger("macutiltui")
 
@@ -11,12 +11,12 @@ def run_command(cmd, timeout=15, shell=False):
     """Run a command and return (returncode, stdout, stderr).
 
     Args:
-        cmd: string or list of strings (command + args)
+        cmd: list of strings (preferred) or a string (split with shlex)
         timeout: seconds before killing the process
         shell: if True, run via shell (use only when necessary)
 
     Returns:
-        tuple (returncode, stdout, stderr) or (None, "", error_msg) on timeout.
+        tuple (returncode, stdout, stderr) or (None, "", error_msg) on failure.
     """
     try:
         if isinstance(cmd, str) and not shell:
@@ -30,11 +30,12 @@ def run_command(cmd, timeout=15, shell=False):
         )
         return result.returncode, result.stdout, result.stderr
     except subprocess.TimeoutExpired:
-        logger.error(f"Command timed out after {timeout}s: {cmd}")
+        logger.error("Command timed out after %ss: %s", timeout, cmd)
         return None, "", f"Command timed out after {timeout}s"
     except FileNotFoundError:
-        logger.error(f"Command not found: {cmd}")
-        return None, "", f"Command not found: {cmd}"
+        name = cmd[0] if isinstance(cmd, (list, tuple)) and cmd else cmd
+        logger.error("Command not found: %s", name)
+        return None, "", f"Command not found: {name}"
     except Exception as e:
-        logger.error(f"Command failed: {cmd} — {e}")
+        logger.error("Command failed: %s — %s", cmd, e)
         return None, "", str(e)
