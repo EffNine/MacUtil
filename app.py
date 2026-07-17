@@ -50,10 +50,11 @@ class HelpScreen(ModalScreen[None]):
     #help-box {
         width: 64;
         height: auto;
-        max-height: 24;
+        max-height: 20;
         border: thick $accent;
         background: $surface;
         padding: 1 2;
+        overflow-y: auto;
     }
 
     #help-buttons {
@@ -114,7 +115,8 @@ class MacUtilApp(App):
     }
 
     RichLog {
-        height: 12;
+        height: 7;
+        max-height: 10;
         border: solid $accent;
         margin: 0 1 1 1;
         background: $boost;
@@ -123,6 +125,7 @@ class MacUtilApp(App):
     Input {
         margin: 0 1;
         width: 1fr;
+        max-width: 40;
     }
 
     TabbedContent {
@@ -133,13 +136,15 @@ class MacUtilApp(App):
         padding: 0;
     }
 
-    /* Status-ish accents via markup in logs; empty rows stay readable */
+    /* Keep tables usable on small terminals (80x24) */
     #sys-info-table, #cpu-mem-table, #storage-table, #sec-table, #wifi-table, #proxy-table {
-        max-height: 14;
+        max-height: 10;
     }
 
     #proc-table, #svc-table, #brew-table, #disk-table, #update-table, #net-table {
-        max-height: 18;
+        height: 1fr;
+        max-height: 16;
+        min-height: 6;
     }
     """
 
@@ -152,6 +157,7 @@ class MacUtilApp(App):
 
     TITLE = "MacUtilTUI"
     SUB_TITLE = f"macOS — {platform.node()}"
+    ENABLE_COMMAND_PALETTE = False
 
     # Map tab pane ids → panel widget ids
     PANEL_IDS = {

@@ -20,8 +20,6 @@ class SecurityPanel(BasePanel):
             Button("Refresh", id="sec-refresh", variant="primary"),
         )
 
-    def on_mount(self) -> None:
-        self.ensure_loaded()
 
     def load(self) -> None:
         self.set_busy(True)

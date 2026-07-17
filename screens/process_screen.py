@@ -5,7 +5,7 @@ import signal
 
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, ScrollableContainer
+from textual.containers import Horizontal, Vertical
 from textual.widgets import Button, DataTable, Input, RichLog, Static
 
 from screens.base_panel import BasePanel
@@ -19,22 +19,18 @@ class ProcessPanel(BasePanel):
     """List, search, and manage processes."""
 
     def compose(self) -> ComposeResult:
-        yield ScrollableContainer(
-            Static("Processes", classes="section-title"),
-            Horizontal(
+        with Vertical():
+            yield Static("Processes", classes="section-title")
+            yield Horizontal(
                 Input(placeholder="Search by name or PID...", id="proc-search"),
                 Button("Kill (TERM)", id="proc-kill", variant="warning"),
                 Button("Force Kill (KILL)", id="proc-forcekill", variant="error"),
                 Button("Custom Signal", id="proc-signal", variant="default"),
                 Button("Refresh", id="proc-refresh", variant="primary"),
                 classes="button-row",
-            ),
-            DataTable(id="proc-table", cursor_type="row"),
-            RichLog(id="proc-output", highlight=True, markup=True),
-        )
-
-    def on_mount(self) -> None:
-        self.ensure_loaded()
+            )
+            yield DataTable(id="proc-table", cursor_type="row")
+            yield RichLog(id="proc-output", highlight=True, markup=True)
 
     def load(self) -> None:
         search = ""
@@ -47,26 +43,38 @@ class ProcessPanel(BasePanel):
 
     @work(thread=True, exclusive=True, group="process")
     def _fetch_processes(self, search_term: str | None = None) -> None:
-        # macOS BSD ps supports -r (CPU sort); Linux falls back without it.
-        rc, out, err = run_command(["ps", "-eo", "pid,user,%cpu,%mem,comm", "-r"], timeout=10)
-        if rc != 0 or len(out.strip().splitlines()) <= 1:
-            rc, out, err = run_command(["ps", "-eo", "pid,user,%cpu,%mem,comm"], timeout=10)
-        if rc != 0:
-            self.app.call_from_thread(
-                self._apply_processes, None, format_error(rc, out, err)
+        try:
+            # Use -axo (not -eo/-r): on BSD personalities -e means "show environment"
+            # and pollutes the command column / collapses the process list.
+            rc, out, err = run_command(
+                ["ps", "-axo", "pid,user,%cpu,%mem,comm"], timeout=10
             )
-            return
-        records = parse_ps_output(out)
-        if search_term:
-            term = search_term.lower()
-            records = [
-                r
-                for r in records
-                if term in r["COMMAND"].lower()
-                or term in r["PID"]
-                or term in r["USER"].lower()
-            ]
-        self.app.call_from_thread(self._apply_processes, records, None)
+            if rc != 0:
+                self.app.call_from_thread(
+                    self._apply_processes, None, format_error(rc, out, err)
+                )
+                return
+            records = parse_ps_output(out)
+            # Sort by CPU descending (replaces macOS `ps -r`)
+            def _cpu(rec):
+                try:
+                    return float(rec.get("%CPU", 0))
+                except ValueError:
+                    return 0.0
+
+            records.sort(key=_cpu, reverse=True)
+            if search_term:
+                term = search_term.lower()
+                records = [
+                    r
+                    for r in records
+                    if term in r["COMMAND"].lower()
+                    or term in r["PID"]
+                    or term in r["USER"].lower()
+                ]
+            self.app.call_from_thread(self._apply_processes, records, None)
+        except Exception as exc:
+            self.app.call_from_thread(self._apply_processes, None, str(exc))
 
     def _apply_processes(self, records, error: str | None) -> None:
         table = reset_table(
@@ -86,6 +94,7 @@ class ProcessPanel(BasePanel):
         else:
             for r in records:
                 table.add_row(r["PID"], r["USER"], r["%CPU"], r["%MEM"], r["COMMAND"])
+            self._log(f"Loaded {len(records)} processes")
         self.set_busy(False)
         self._loaded_once = True
 

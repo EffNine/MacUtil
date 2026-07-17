@@ -30,8 +30,6 @@ class BrewPanel(BasePanel):
             RichLog(id="brew-output", highlight=True, markup=True),
         )
 
-    def on_mount(self) -> None:
-        self.ensure_loaded()
 
     def load(self) -> None:
         self.set_busy(True, "Loading Homebrew packages...")

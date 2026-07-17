@@ -28,8 +28,6 @@ class UpdatePanel(BasePanel):
             RichLog(id="update-output", highlight=True, markup=True),
         )
 
-    def on_mount(self) -> None:
-        self.ensure_loaded()
 
     def load(self) -> None:
         self.set_busy(True, "Checking for updates...")
@@ -55,7 +53,8 @@ class UpdatePanel(BasePanel):
         if error:
             self._log(error)
             table.add_row(error, "", "")
-            self.notify_err("Update check failed")
+            if "not found" not in error.lower():
+                self.notify_err("Update check failed")
         elif not updates:
             self._log("No updates available")
             table.add_row("No updates available", "", "")
@@ -68,9 +67,14 @@ class UpdatePanel(BasePanel):
 
     def _get_selected_label(self):
         row = selected_row(self.query_one("#update-table", DataTable))
-        if row and str(row[0]) not in ("No updates available", ""):
-            return str(row[0])
-        return None
+        if not row:
+            return None
+        name = str(row[0])
+        if not name or name in ("No updates available", "—"):
+            return None
+        if name.startswith("Command not found") or name.startswith("Command timed out"):
+            return None
+        return name
 
     @on(Button.Pressed, "#update-check")
     def _on_check(self) -> None:

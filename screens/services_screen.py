@@ -28,8 +28,6 @@ class ServicesPanel(BasePanel):
             RichLog(id="svc-output", highlight=True, markup=True),
         )
 
-    def on_mount(self) -> None:
-        self.ensure_loaded()
 
     def load(self) -> None:
         self.set_busy(True, "Loading services...")
@@ -73,9 +71,13 @@ class ServicesPanel(BasePanel):
 
     def _get_selected_label(self):
         row = selected_row(self.query_one("#svc-table", DataTable))
-        if row and len(row) >= 3:
-            return str(row[2])
-        return None
+        if not row or len(row) < 3:
+            return None
+        status = str(row[1])
+        label = str(row[2])
+        if status in ("Error", "—") or label in ("—", "No services found") or label.startswith("Command not found"):
+            return None
+        return label
 
     @on(Button.Pressed, "#svc-refresh")
     def _on_refresh(self) -> None:

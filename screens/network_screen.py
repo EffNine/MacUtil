@@ -31,8 +31,6 @@ class NetworkPanel(BasePanel):
             RichLog(id="net-output", highlight=True, markup=True),
         )
 
-    def on_mount(self) -> None:
-        self.ensure_loaded()
 
     def load(self) -> None:
         self.set_busy(True, "Loading network info...")

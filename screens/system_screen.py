@@ -27,8 +27,6 @@ class SystemPanel(BasePanel):
             Button("Refresh", id="refresh-sys", variant="primary"),
         )
 
-    def on_mount(self) -> None:
-        self.ensure_loaded()
 
     def load(self) -> None:
         self.set_busy(True, "Loading system info...")

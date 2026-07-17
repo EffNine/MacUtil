@@ -4,7 +4,7 @@ import re
 
 
 def parse_ps_output(stdout):
-    """Parse `ps -eo pid,user,%cpu,%mem,comm` output into a list of dicts."""
+    """Parse `ps -axo pid,user,%cpu,%mem,comm` output into a list of dicts."""
     lines = stdout.strip().split("\n")
     if not lines:
         return []
@@ -14,6 +14,9 @@ def parse_ps_output(stdout):
         if len(parts) < 5:
             continue
         pid, user, cpu, mem, cmd = parts
+        # Guard against BSD `ps -e` env leakage after the command name
+        if "=" in cmd:
+            cmd = cmd.split(None, 1)[0]
         records.append(
             {
                 "PID": pid,
