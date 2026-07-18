@@ -19,6 +19,7 @@ class SystemPanel(BasePanel):
     def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("System Information", classes="section-title"),
+            Static("Loading…", id="panel-status", classes="panel-status"),
             DataTable(id="sys-info-table", show_cursor=False),
             Static("CPU & Memory", classes="section-title"),
             DataTable(id="cpu-mem-table", show_cursor=False),
@@ -29,7 +30,7 @@ class SystemPanel(BasePanel):
 
 
     def load(self) -> None:
-        self.set_busy(True, "Loading system info...")
+        self.set_busy(True, "Loading system info…")
         self._fetch_system()
 
     @work(thread=True, exclusive=True, group="system")
@@ -186,6 +187,7 @@ class SystemPanel(BasePanel):
 
         self.set_busy(False)
         self._loaded_once = True
+        self.focus_table("sys-info-table")
 
     @on(Button.Pressed, "#refresh-sys")
     def _on_refresh(self) -> None:

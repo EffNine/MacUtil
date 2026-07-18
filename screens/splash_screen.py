@@ -28,6 +28,13 @@ class SplashScreen(Screen):
         text-align: center;
     }
 
+    #splash-hint {
+        color: $text-muted;
+        text-align: center;
+        text-style: italic;
+        padding-top: 1;
+    }
+
     #splash-loading {
         text-style: bold;
         color: $secondary;
@@ -45,7 +52,8 @@ class SplashScreen(Screen):
             with Middle():
                 yield Static("MacUtilTUI", id="splash-title")
                 yield Static("macOS System Utility", id="splash-subtitle")
-                yield Static("Loading...", id="splash-loading")
+                yield Static("Press ? anytime for shortcuts", id="splash-hint")
+                yield Static("Loading…", id="splash-loading")
 
     def on_mount(self) -> None:
         self._anim_timer = self.set_interval(0.5, self._animate)
@@ -64,12 +72,12 @@ class SplashScreen(Screen):
         except Exception:
             self._stop_animation()
             return
-        current = str(dots.renderable)
-        if current == "Loading...":
+        current = str(dots.content)
+        if current == "Loading…":
             dots.update("Loading.")
         elif current == "Loading.":
             dots.update("Loading..")
         elif current == "Loading..":
-            dots.update("Loading...")
+            dots.update("Loading…")
         else:
-            dots.update("Loading...")
+            dots.update("Loading…")

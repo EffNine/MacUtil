@@ -31,11 +31,14 @@ HELP_TEXT = """\
 | Ctrl+Q | Quit |
 | Ctrl+R | Refresh active tab |
 | Ctrl+T | Focus tab bar |
+| 1–8 | Jump to tab |
 | R | Refresh focused panel |
+| / | Focus search (when available) |
 | ? | Show this help |
+| Esc | Close dialog / help |
 
 Select a row in a table before Mount/Unmount, Kill, Start/Stop, or Install.
-Destructive actions ask for confirmation.
+Destructive actions ask for confirmation (**Y** / **N** or Esc).
 """
 
 
@@ -48,9 +51,9 @@ class HelpScreen(ModalScreen[None]):
     }
 
     #help-box {
-        width: 64;
+        width: 66;
         height: auto;
-        max-height: 20;
+        max-height: 24;
         border: thick $accent;
         background: $surface;
         padding: 1 2;
@@ -71,6 +74,9 @@ class HelpScreen(ModalScreen[None]):
             yield Markdown(HELP_TEXT)
             with Vertical(id="help-buttons"):
                 yield Button("Close", id="help-close", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#help-close", Button).focus()
 
     def action_dismiss_help(self) -> None:
         self.dismiss(None)
@@ -95,9 +101,11 @@ class MacUtilApp(App):
     }
 
     .button-row {
-        height: 3;
-        align: center middle;
+        height: auto;
+        min-height: 3;
+        align: left middle;
         margin: 1 0;
+        padding: 0 1;
     }
 
     Button {
@@ -117,9 +125,10 @@ class MacUtilApp(App):
     RichLog {
         height: 7;
         max-height: 10;
-        border: solid $accent;
+        border: solid $primary-background;
         margin: 0 1 1 1;
         background: $boost;
+        scrollbar-size-vertical: 1;
     }
 
     Input {
@@ -133,7 +142,8 @@ class MacUtilApp(App):
     }
 
     TabPane {
-        padding: 0;
+        padding: 0 0 1 0;
+        height: 1fr;
     }
 
     /* Keep tables usable on small terminals (80x24) */
@@ -146,6 +156,10 @@ class MacUtilApp(App):
         max-height: 16;
         min-height: 6;
     }
+
+    Toast {
+        padding: 0 1;
+    }
     """
 
     BINDINGS = [
@@ -153,6 +167,15 @@ class MacUtilApp(App):
         Binding("ctrl+r", "refresh_current", "Refresh", priority=False),
         Binding("ctrl+t", "focus_tabs", "Tabs", priority=False),
         Binding("question_mark", "show_help", "Help", priority=False),
+        Binding("slash", "focus_search", "Search", show=False),
+        Binding("1", "goto_tab('tab-system')", "System", show=False),
+        Binding("2", "goto_tab('tab-disks')", "Disks", show=False),
+        Binding("3", "goto_tab('tab-network')", "Network", show=False),
+        Binding("4", "goto_tab('tab-processes')", "Processes", show=False),
+        Binding("5", "goto_tab('tab-services')", "Services", show=False),
+        Binding("6", "goto_tab('tab-updates')", "Updates", show=False),
+        Binding("7", "goto_tab('tab-security')", "Security", show=False),
+        Binding("8", "goto_tab('tab-brew')", "Brew", show=False),
     ]
 
     TITLE = "MacUtilTUI"
@@ -171,24 +194,35 @@ class MacUtilApp(App):
         "tab-brew": "panel-brew",
     }
 
+    TAB_LABELS = {
+        "tab-system": "System",
+        "tab-disks": "Disks",
+        "tab-network": "Network",
+        "tab-processes": "Processes",
+        "tab-services": "Services",
+        "tab-updates": "Updates",
+        "tab-security": "Security",
+        "tab-brew": "Brew",
+    }
+
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
         with TabbedContent(initial="tab-system"):
-            with TabPane("System", id="tab-system"):
+            with TabPane("1 System", id="tab-system"):
                 yield SystemPanel(id="panel-system")
-            with TabPane("Disks", id="tab-disks"):
+            with TabPane("2 Disks", id="tab-disks"):
                 yield DiskPanel(id="panel-disks")
-            with TabPane("Network", id="tab-network"):
+            with TabPane("3 Network", id="tab-network"):
                 yield NetworkPanel(id="panel-network")
-            with TabPane("Processes", id="tab-processes"):
+            with TabPane("4 Processes", id="tab-processes"):
                 yield ProcessPanel(id="panel-processes")
-            with TabPane("Services", id="tab-services"):
+            with TabPane("5 Services", id="tab-services"):
                 yield ServicesPanel(id="panel-services")
-            with TabPane("Updates", id="tab-updates"):
+            with TabPane("6 Updates", id="tab-updates"):
                 yield UpdatePanel(id="panel-updates")
-            with TabPane("Security", id="tab-security"):
+            with TabPane("7 Security", id="tab-security"):
                 yield SecurityPanel(id="panel-security")
-            with TabPane("Brew", id="tab-brew"):
+            with TabPane("8 Brew", id="tab-brew"):
                 yield BrewPanel(id="panel-brew")
         yield Footer()
 
@@ -236,10 +270,32 @@ class MacUtilApp(App):
     def action_show_help(self) -> None:
         self.push_screen(HelpScreen())
 
+    def action_goto_tab(self, tab_id: str) -> None:
+        """Jump directly to a numbered tab."""
+        tabs = self.query_one(TabbedContent)
+        tabs.active = tab_id
+        label = self.TAB_LABELS.get(tab_id, tab_id)
+        self.sub_title = f"macOS — {platform.node()} · {label}"
+
+    def action_focus_search(self) -> None:
+        """Focus the active panel's search/filter input, if any."""
+        panel = self._active_panel()
+        if panel is None:
+            return
+        for selector in ("#proc-search", "#svc-search", "#brew-search"):
+            try:
+                panel.query_one(selector).focus()
+                return
+            except Exception:
+                continue
+
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
         """Load data when a tab becomes active."""
         pane_id = event.pane.id if event.pane else None
         panel_id = self.PANEL_IDS.get(pane_id or "")
+        if pane_id:
+            label = self.TAB_LABELS.get(pane_id, pane_id)
+            self.sub_title = f"macOS — {platform.node()} · {label}"
         if not panel_id:
             return
         try:

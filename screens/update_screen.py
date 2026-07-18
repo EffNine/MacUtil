@@ -18,6 +18,7 @@ class UpdatePanel(BasePanel):
     def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Software Updates", classes="section-title"),
+            Static("Loading…", id="panel-status", classes="panel-status"),
             DataTable(id="update-table", cursor_type="row"),
             Horizontal(
                 Button("Check Again", id="update-check", variant="primary"),
@@ -28,9 +29,8 @@ class UpdatePanel(BasePanel):
             RichLog(id="update-output", highlight=True, markup=True),
         )
 
-
     def load(self) -> None:
-        self.set_busy(True, "Checking for updates...")
+        self.set_busy(True, "Checking for updates…")
         self._fetch_updates()
 
     @work(thread=True, exclusive=True, group="updates")
@@ -53,17 +53,27 @@ class UpdatePanel(BasePanel):
         if error:
             self._log(error)
             table.add_row(error, "", "")
+            self.set_busy(False)
+            self.set_status(error, error=True)
             if "not found" not in error.lower():
                 self.notify_err("Update check failed")
         elif not updates:
             self._log("No updates available")
             table.add_row("No updates available", "", "")
+            self.set_busy(False)
+            stamp = str(self.query_one("#panel-status", Static).content)
+            if stamp.startswith("Updated"):
+                self.set_status(f"{stamp} · system up to date")
         else:
             for u in updates:
                 table.add_row(u["name"], u["version"], "—")
             self._log(f"Found {len(updates)} update(s)")
-        self.set_busy(False)
+            self.set_busy(False)
+            stamp = str(self.query_one("#panel-status", Static).content)
+            if stamp.startswith("Updated"):
+                self.set_status(f"{stamp} · {len(updates)} available")
         self._loaded_once = True
+        self.focus_table("update-table")
 
     def _get_selected_label(self):
         row = selected_row(self.query_one("#update-table", DataTable))
@@ -85,7 +95,7 @@ class UpdatePanel(BasePanel):
         def _confirmed(ok: bool) -> None:
             if not ok:
                 return
-            self.set_busy(True, "Installing all updates (this may take a while)...")
+            self.set_busy(True, "Installing all updates (this may take a while)…")
             self._run_install(["softwareupdate", "-i", "-a"], "All updates installed")
 
         self.app.push_screen(
@@ -102,12 +112,13 @@ class UpdatePanel(BasePanel):
         label = self._get_selected_label()
         if not label:
             self._log("No update selected")
+            self.notify_err("Select an update first")
             return
 
         def _confirmed(ok: bool) -> None:
             if not ok:
                 return
-            self.set_busy(True, f"Installing {label}...")
+            self.set_busy(True, f"Installing {label}…")
             self._run_install(["softwareupdate", "-i", label], f"Installed {label}")
 
         self.app.push_screen(

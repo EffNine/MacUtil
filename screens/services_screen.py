@@ -3,7 +3,7 @@
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, ScrollableContainer
-from textual.widgets import Button, DataTable, RichLog, Static
+from textual.widgets import Button, DataTable, Input, RichLog, Static
 from rich.text import Text
 
 from screens.base_panel import BasePanel
@@ -15,9 +15,19 @@ from utils.system_calls import run_command
 class ServicesPanel(BasePanel):
     """List and manage launchd services."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._all_rows: list[tuple] = []
+        self._filter_timer = None
+
     def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Services (launchd)", classes="section-title"),
+            Static("Loading…", id="panel-status", classes="panel-status"),
+            Horizontal(
+                Input(placeholder="Filter by label or PID…  (/)", id="svc-search"),
+                classes="filter-row",
+            ),
             DataTable(id="svc-table", cursor_type="row"),
             Horizontal(
                 Button("Start", id="svc-start", variant="default"),
@@ -28,9 +38,8 @@ class ServicesPanel(BasePanel):
             RichLog(id="svc-output", highlight=True, markup=True),
         )
 
-
     def load(self) -> None:
-        self.set_busy(True, "Loading services...")
+        self.set_busy(True, "Loading services…")
         self._fetch_services()
 
     @work(thread=True, exclusive=True, group="services")
@@ -50,6 +59,45 @@ class ServicesPanel(BasePanel):
         self.app.call_from_thread(self._apply_services, rows, None)
 
     def _apply_services(self, rows, error: str | None) -> None:
+        if error:
+            self._all_rows = []
+            self._render_table([], error)
+            self.set_busy(False)
+            self.set_status(error, error=True)
+            self._loaded_once = True
+            return
+
+        self._all_rows = rows or []
+        term = ""
+        try:
+            term = self.query_one("#svc-search", Input).value.strip()
+        except Exception:
+            pass
+        filtered = self._filter_rows(term)
+        self._render_table(filtered, None)
+        self.set_busy(False)
+        total = len(self._all_rows)
+        running = sum(1 for r in self._all_rows if r[1] == "Running")
+        if term:
+            self.set_status(f"Filter “{term}” · {len(filtered)}/{total} · {running} running")
+        else:
+            stamp = str(self.query_one("#panel-status", Static).content)
+            if stamp.startswith("Updated"):
+                self.set_status(f"{stamp} · {total} services · {running} running")
+        self._loaded_once = True
+        self.focus_table("svc-table")
+
+    def _filter_rows(self, term: str) -> list[tuple]:
+        if not term:
+            return list(self._all_rows)
+        needle = term.lower()
+        return [
+            row
+            for row in self._all_rows
+            if needle in str(row[2]).lower() or needle in str(row[0]).lower()
+        ]
+
+    def _render_table(self, rows: list[tuple], error: str | None) -> None:
         table = reset_table(
             self.query_one("#svc-table", DataTable),
             "PID",
@@ -61,13 +109,28 @@ class ServicesPanel(BasePanel):
             self._log(error)
             table.add_row("—", "Error", error)
         elif not rows:
-            table.add_row("—", "—", "No services found")
+            table.add_row("—", "—", "No matching services")
         else:
             for pid, status, label in rows:
-                style = "green" if status == "Running" else "red"
+                style = "green" if status == "Running" else "dim"
                 table.add_row(pid, Text(status, style=style), label)
-        self.set_busy(False)
-        self._loaded_once = True
+
+    def _apply_filter(self) -> None:
+        if self._busy:
+            return
+        term = ""
+        try:
+            term = self.query_one("#svc-search", Input).value.strip()
+        except Exception:
+            return
+        filtered = self._filter_rows(term)
+        self._render_table(filtered, None)
+        total = len(self._all_rows)
+        if term:
+            self.set_status(f"Filter “{term}” · {len(filtered)}/{total}")
+        else:
+            running = sum(1 for r in self._all_rows if r[1] == "Running")
+            self.set_status(f"{total} services · {running} running")
 
     def _get_selected_label(self):
         row = selected_row(self.query_one("#svc-table", DataTable))
@@ -75,9 +138,21 @@ class ServicesPanel(BasePanel):
             return None
         status = str(row[1])
         label = str(row[2])
-        if status in ("Error", "—") or label in ("—", "No services found") or label.startswith("Command not found"):
+        if status in ("Error", "—") or label in ("—", "No matching services", "No services found"):
+            return None
+        if label.startswith("Command not found"):
             return None
         return label
+
+    @on(Input.Changed, "#svc-search")
+    def _on_search_changed(self) -> None:
+        if self._filter_timer is not None:
+            self._filter_timer.stop()
+        self._filter_timer = self.set_timer(0.15, self._apply_filter)
+
+    @on(Input.Submitted, "#svc-search")
+    def _on_search(self) -> None:
+        self._apply_filter()
 
     @on(Button.Pressed, "#svc-refresh")
     def _on_refresh(self) -> None:
@@ -88,8 +163,9 @@ class ServicesPanel(BasePanel):
         label = self._get_selected_label()
         if not label:
             self._log("No service selected")
+            self.notify_err("Select a service first")
             return
-        self.set_busy(True, f"Starting {label}...")
+        self.set_busy(True, f"Starting {label}…")
         self._run_svc_action(["launchctl", "start", label], f"Started {label}", "Failed to start")
 
     @on(Button.Pressed, "#svc-stop")
@@ -97,12 +173,13 @@ class ServicesPanel(BasePanel):
         label = self._get_selected_label()
         if not label:
             self._log("No service selected")
+            self.notify_err("Select a service first")
             return
 
         def _confirmed(ok: bool) -> None:
             if not ok:
                 return
-            self.set_busy(True, f"Stopping {label}...")
+            self.set_busy(True, f"Stopping {label}…")
             self._run_svc_action(
                 ["launchctl", "stop", label], f"Stopped {label}", "Failed to stop"
             )
