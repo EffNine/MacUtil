@@ -19,6 +19,7 @@ class NetworkPanel(BasePanel):
     def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Network Interfaces", classes="section-title"),
+            Static("Loading…", id="panel-status", classes="panel-status"),
             DataTable(id="net-table", cursor_type="row"),
             Static("Wi-Fi Details", classes="section-title"),
             DataTable(id="wifi-table", show_cursor=False),
@@ -31,9 +32,8 @@ class NetworkPanel(BasePanel):
             RichLog(id="net-output", highlight=True, markup=True),
         )
 
-
     def load(self) -> None:
-        self.set_busy(True, "Loading network info...")
+        self.set_busy(True, "Loading network info…")
         self._fetch_network()
 
     @work(thread=True, exclusive=True, group="network")
@@ -159,7 +159,14 @@ class NetworkPanel(BasePanel):
                 proxy.add_row(*row)
 
         self.set_busy(False)
+        active = sum(1 for *_, status in data["interfaces"] if status == "Active")
+        stamp = str(self.query_one("#panel-status", Static).content)
+        if stamp.startswith("Updated"):
+            self.set_status(
+                f"{stamp} · {len(data['interfaces'])} interfaces · {active} active"
+            )
         self._loaded_once = True
+        self.focus_table("net-table")
 
     @on(Button.Pressed, "#net-refresh")
     def _on_refresh(self) -> None:

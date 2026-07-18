@@ -46,10 +46,13 @@ macutiltui
 | `Ctrl+Q` | Quit |
 | `Ctrl+R` | Refresh active tab |
 | `Ctrl+T` | Focus tab bar |
+| `1`–`8` | Jump to a tab |
+| `/` | Focus search/filter (Processes, Services, Brew) |
 | `R` | Refresh focused panel |
 | `?` | Help |
+| `Esc` | Close dialog / help |
 
-Destructive actions (kill process, unmount, stop service, install updates, brew upgrade) ask for confirmation. Long-running commands run in background workers so the UI stays responsive.
+Destructive actions (kill process, unmount, stop service, install updates, brew upgrade) ask for confirmation (`Y`/`N` or Esc). Long-running commands run in background workers so the UI stays responsive. Each tab shows a status line with load progress and last-updated time.
 
 ## Notes
 

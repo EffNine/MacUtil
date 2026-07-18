@@ -18,6 +18,7 @@ class DiskPanel(BasePanel):
     def compose(self) -> ComposeResult:
         yield ScrollableContainer(
             Static("Disks & Volumes", classes="section-title"),
+            Static("Loading…", id="panel-status", classes="panel-status"),
             DataTable(id="disk-table", cursor_type="row"),
             Horizontal(
                 Button("Mount", id="disk-mount", variant="default"),
@@ -30,9 +31,8 @@ class DiskPanel(BasePanel):
             RichLog(id="disk-output", highlight=True, markup=True),
         )
 
-
     def load(self) -> None:
-        self.set_busy(True, "Loading disks...")
+        self.set_busy(True, "Loading disks…")
         self._fetch_disks()
 
     @work(thread=True, exclusive=True, group="disk")
@@ -56,13 +56,20 @@ class DiskPanel(BasePanel):
         if error:
             self._log(error)
             table.add_row("—", "—", error, "—")
+            self.set_busy(False)
+            self.set_status(error, error=True)
         elif not devices:
             table.add_row("—", "—", "No disks found", "—")
+            self.set_busy(False)
         else:
             for d in devices:
                 table.add_row(d["identifier"], d["type"], d["name"], d["size"])
-        self.set_busy(False)
+            self.set_busy(False)
+            stamp = str(self.query_one("#panel-status", Static).content)
+            if stamp.startswith("Updated"):
+                self.set_status(f"{stamp} · {len(devices)} volumes")
         self._loaded_once = True
+        self.focus_table("disk-table")
 
     def _get_selected_identifier(self):
         row = selected_row(self.query_one("#disk-table", DataTable))
@@ -79,8 +86,9 @@ class DiskPanel(BasePanel):
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
+            self.notify_err("Select a disk first")
             return
-        self.set_busy(True, f"Mounting {ident}...")
+        self.set_busy(True, f"Mounting {ident}…")
         self._run_disk_action(["diskutil", "mount", ident], f"Mounted {ident}", "Mount failed")
 
     @on(Button.Pressed, "#disk-unmount")
@@ -88,12 +96,13 @@ class DiskPanel(BasePanel):
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
+            self.notify_err("Select a disk first")
             return
 
         def _confirmed(ok: bool) -> None:
             if not ok:
                 return
-            self.set_busy(True, f"Unmounting {ident}...")
+            self.set_busy(True, f"Unmounting {ident}…")
             self._run_disk_action(
                 ["diskutil", "unmount", ident],
                 f"Unmounted {ident}",
@@ -110,8 +119,9 @@ class DiskPanel(BasePanel):
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
+            self.notify_err("Select a disk first")
             return
-        self.set_busy(True, f"Verifying {ident}...")
+        self.set_busy(True, f"Verifying {ident}…")
         self._run_disk_action(
             ["diskutil", "verifyVolume", ident],
             None,
@@ -126,8 +136,9 @@ class DiskPanel(BasePanel):
         ident = self._get_selected_identifier()
         if not ident:
             self._log("No disk selected")
+            self.notify_err("Select a disk first")
             return
-        self.set_busy(True, f"Fetching info for {ident}...")
+        self.set_busy(True, f"Fetching info for {ident}…")
         self._run_disk_action(
             ["diskutil", "info", ident],
             None,
