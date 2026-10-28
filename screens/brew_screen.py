@@ -76,7 +76,7 @@ class BrewPanel(BasePanel):
 
         self.app.call_from_thread(self._apply_brew, packages, outdated, None)
 
-    def _apply_brew(self, packages, outdated, error: str | None) -> None:
+    def _apply_brew(self, packages: list[tuple[str, str, str]], outdated: list[dict[str, str]], error: str | None) -> None:
         if error:
             self._all_packages = []
             self._outdated_names = set()
@@ -213,7 +213,7 @@ class BrewPanel(BasePanel):
         self._run_brew_cmd(["brew", "doctor"], timeout=60, reload=False)
 
     @work(thread=True, exclusive=True, group="brew-action")
-    def _run_brew_cmd(self, cmd, timeout=120, reload=False) -> None:
+    def _run_brew_cmd(self, cmd: list[str], timeout: int = 120, reload: bool = False) -> None:
         rc, out, err = run_command(cmd, timeout=timeout)
 
         def _done() -> None:

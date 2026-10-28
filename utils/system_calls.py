@@ -7,7 +7,7 @@ import subprocess
 logger = logging.getLogger("macutiltui")
 
 
-def run_command(cmd, timeout=15, shell=False):
+def run_command(cmd: list[str] | str, timeout: int = 15, shell: bool = False) -> tuple[int | None, str, str]:
     """Run a command and return (returncode, stdout, stderr).
 
     Args:

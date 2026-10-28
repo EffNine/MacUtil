@@ -3,7 +3,7 @@
 from textual.widgets import DataTable
 
 
-def format_error(rc, stdout="", stderr=""):
+def format_error(rc: int | None, stdout: str = "", stderr: str = "") -> str:
     """Human-readable message for a failed or missing command result."""
     if rc is None:
         return stderr or stdout or "Command failed"
@@ -28,7 +28,7 @@ def reset_table(table: DataTable, *columns, cursor_type: str | None = None):
     return table
 
 
-def selected_row(table: DataTable):
+def selected_row(table: DataTable) -> tuple | None:
     """Return the row tuple under the cursor, or None."""
     try:
         if table.row_count == 0:

@@ -27,5 +27,4 @@ refreshed automatically by the startup update script. Activate it with
   on Textual 8.x. Splash remains a pushed `Screen`.
 - **No test suite, linter config, or Makefile.** Use
   `python -m py_compile app.py main.py screens/*.py utils/*.py` for a compile check and
-  `python -m pyflakes .` for basic linting (pyflakes is not a project dependency; install
-  ad hoc if needed).
+  `source venv/bin/activate && python -m pyflakes app.py main.py screens/ utils/` for basic linting (pyflakes is not a project dependency; install ad hoc if needed).

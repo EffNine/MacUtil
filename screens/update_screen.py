@@ -42,7 +42,7 @@ class UpdatePanel(BasePanel):
         updates = parse_softwareupdate_list(out)
         self.app.call_from_thread(self._apply_updates, updates, None)
 
-    def _apply_updates(self, updates, error: str | None) -> None:
+    def _apply_updates(self, updates: list[dict[str, str]], error: str | None) -> None:
         table = reset_table(
             self.query_one("#update-table", DataTable),
             "Name",
@@ -131,7 +131,7 @@ class UpdatePanel(BasePanel):
         )
 
     @work(thread=True, exclusive=True, group="update-install")
-    def _run_install(self, cmd, success_msg) -> None:
+    def _run_install(self, cmd: list[str], success_msg: str) -> None:
         rc, out, err = run_command(cmd, timeout=300)
 
         def _done() -> None:

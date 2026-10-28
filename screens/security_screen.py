@@ -12,22 +12,39 @@ from utils.system_calls import run_command
 
 
 def _status_style(setting: str, status: str) -> Text:
-    """Color security values for quick scanning."""
-    lower = status.lower()
-    good_tokens = ("on", "enabled", "filevault is on", "assessments enabled", "enabled.")
-    bad_tokens = ("off", "disabled", "filevault is off", "assessments disabled")
-    if any(tok in lower for tok in good_tokens) and "disabled" not in lower:
-        return Text(status, style="green")
-    if any(tok in lower for tok in bad_tokens):
-        # Remote Login Off is generally safer
-        if setting == "Remote Login" and ("off" in lower or "disabled" in lower):
-            return Text(status, style="green")
-        if setting == "Remote Login":
-            return Text(status, style="yellow")
-        return Text(status, style="red")
+    """Color security values for quick scanning.
+
+    Green  = desired/confirmed good state
+    Red    = desired/confirmed bad state
+    Yellow = ambiguous (known setting, unknown status)
+    Dim    = command failed or not available
+    """
+    lower = status.lower().strip()
     if "command not found" in lower or "n/a" in lower or "failed" in lower:
         return Text(status, style="dim")
-    return Text(status)
+
+    good_tokens = ("on", "enabled", "filevault is on", "assessments enabled", "enabled.")
+    bad_tokens = ("off", "disabled", "filevault is off", "assessments disabled")
+
+    is_good = any(tok in lower for tok in good_tokens) and "disabled" not in lower
+    is_bad = any(tok in lower for tok in bad_tokens)
+
+    if setting == "Remote Login":
+        # For Remote Login, "off"/"disabled" is the safe/desired state
+        if "off" in lower or "disabled" in lower:
+            return Text(status, style="green")
+        if is_good:
+            return Text(status, style="yellow")  # unexpectedly on
+        if is_bad:
+            return Text(status, style="green")
+        return Text(status, style="dim")
+
+    if is_good:
+        return Text(status, style="green")
+    if is_bad:
+        return Text(status, style="red")
+    # Unknown/unparsed status — dim rather than mislead
+    return Text(status, style="dim")
 
 
 class SecurityPanel(BasePanel):
@@ -82,7 +99,7 @@ class SecurityPanel(BasePanel):
 
         self.app.call_from_thread(self._apply_security, rows)
 
-    def _apply_security(self, rows) -> None:
+    def _apply_security(self, rows: list[tuple[str, str]]) -> None:
         table = reset_table(self.query_one("#sec-table", DataTable), "Setting", "Status")
         for setting, status in rows:
             table.add_row(setting, _status_style(setting, status))

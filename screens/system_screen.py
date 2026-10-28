@@ -80,7 +80,7 @@ class SystemPanel(BasePanel):
         rc, out, err = run_command(["uptime"], timeout=5)
         if rc == 0:
             data["uptime"] = out.strip()
-        elif err:
+        else:
             data["uptime"] = format_error(rc, out, err)
 
         rc, out, err = run_command(["pmset", "-g", "batt"], timeout=5)

@@ -3,7 +3,7 @@
 import re
 
 
-def parse_ps_output(stdout):
+def parse_ps_output(stdout: str) -> list[dict[str, str]]:
     """Parse `ps -axo pid,user,%cpu,%mem,comm` output into a list of dicts."""
     lines = stdout.strip().split("\n")
     if not lines:
@@ -29,30 +29,38 @@ def parse_ps_output(stdout):
     return records
 
 
-def parse_diskutil_list(stdout):
-    """Parse `diskutil list` output to extract identifier, type, name, size."""
-    devices = []
+def parse_diskutil_list(stdout: str) -> list[dict[str, str]]:
+    """Parse `diskutil list` output to extract identifier, type, name, size.
+
+    Matches lines like:
+        0:   disk0s1      Apple_APFS         Container disk1   500.1 GB
+    The size is always the last two whitespace-separated tokens (number + unit).
+    """
+    devices: list[dict[str, str]] = []
     for line in stdout.split("\n"):
-        m = re.match(r"^\s+\d+:\s+(\S+)\s+(.*)$", line)
+        m = re.match(r"^\s*\d+:\s+(\S+)\s+(.*)$", line)
         if not m:
             continue
         dtype = m.group(1)
         rest = m.group(2).strip()
-        parts = rest.rsplit(maxsplit=2)
+        # Size is always the last two tokens: e.g. "500.1 GB", "1.0 TB", "524 MB"
+        parts = rest.split()
         if len(parts) < 3:
             continue
+        size = f"{parts[-2]} {parts[-1]}"
+        name = " ".join(parts[:-2])
         devices.append(
             {
-                "identifier": parts[2],
+                "identifier": dtype,
                 "type": dtype,
-                "name": parts[0],
-                "size": parts[1],
+                "name": name,
+                "size": size,
             }
         )
     return devices
 
 
-def parse_df_output(stdout):
+def parse_df_output(stdout: str) -> list[dict[str, str]]:
     """Parse `df -h` output into a list of dicts."""
     lines = stdout.strip().split("\n")
     if not lines:
@@ -74,7 +82,7 @@ def parse_df_output(stdout):
     return records
 
 
-def parse_vm_stat(stdout):
+def parse_vm_stat(stdout: str) -> dict[str, int]:
     """Parse `vm_stat` output into a dict of page counts."""
     data = {}
     for line in stdout.split("\n"):
@@ -85,21 +93,41 @@ def parse_vm_stat(stdout):
     return data
 
 
-def parse_softwareupdate_list(stdout):
-    """Parse `softwareupdate -l` output into a list of updates."""
-    updates = []
+def parse_softwareupdate_list(stdout: str) -> list[dict[str, str]]:
+    """Parse `softwareupdate -l` output into a list of updates.
+
+    macOS output format (multi-line):
+        * Package Name
+           Package Name (1.2MB, 2024-01-01)
+    Also handles legacy single-line format:
+        * Package Name (1.2MB, 2024-01-01)
+    """
+    updates: list[dict[str, str]] = []
+    pending_name: str | None = None
     for line in stdout.split("\n"):
-        m = re.match(r"\s*\*\s*(.*?)\s+\(([^)]+)\)", line)
-        if m:
-            updates.append({"name": m.group(1).strip(), "version": m.group(2).strip()})
+        stripped = line.strip()
+        if not stripped:
             continue
-        m2 = re.match(r"\s*Label:\s*(.+?)\s+\(([^)]+)\)", line)
-        if m2:
-            updates.append({"name": m2.group(1).strip(), "version": m2.group(2).strip()})
+        # Asterisk line: "* Package Name"
+        m = re.match(r"\*\s+(.+)", stripped)
+        if m:
+            pending_name = m.group(1).strip()
+            continue
+        # Indented detail line: "(1.2MB, 2024-01-01)" or "Package Name (1.2MB, ...)"
+        if pending_name:
+            m2 = re.search(r"\(([^)]+)\)", stripped)
+            if m2:
+                updates.append({"name": pending_name, "version": m2.group(1).strip()})
+            else:
+                # Single-line format: "* Name (info)" already captured name; grab version
+                m3 = re.search(r"\(([^)]+)\)", stripped)
+                if m3:
+                    updates.append({"name": pending_name, "version": m3.group(1).strip()})
+            pending_name = None
     return updates
 
 
-def parse_brew_list(stdout):
+def parse_brew_list(stdout: str) -> list[dict[str, str]]:
     """Parse `brew list --formula/--cask --versions` output."""
     packages = []
     for line in stdout.strip().split("\n"):
@@ -109,14 +137,26 @@ def parse_brew_list(stdout):
     return packages
 
 
-def parse_brew_outdated(stdout):
-    """Parse `brew outdated` output (flexible column layouts)."""
-    outdated = []
+def parse_brew_outdated(stdout: str) -> list[dict[str, str]]:
+    """Parse `brew outdated` output (flexible column layouts).
+
+    Format:  name current_version -> latest_version
+    Or:      name (bottled)
+    """
+    outdated: list[dict[str, str]] = []
     for line in stdout.strip().split("\n"):
         if not line.strip():
             continue
         parts = line.split()
-        if len(parts) >= 3:
+        if len(parts) >= 4 and parts[2] == "->":
+            outdated.append(
+                {
+                    "name": parts[0],
+                    "current": parts[1],
+                    "latest": parts[3],
+                }
+            )
+        elif len(parts) >= 3:
             outdated.append(
                 {
                     "name": parts[0],

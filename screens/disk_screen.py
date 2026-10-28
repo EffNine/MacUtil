@@ -44,7 +44,7 @@ class DiskPanel(BasePanel):
         devices = parse_diskutil_list(out)
         self.app.call_from_thread(self._apply_disks, devices, None)
 
-    def _apply_disks(self, devices, error: str | None) -> None:
+    def _apply_disks(self, devices: list[dict[str, str]], error: str | None) -> None:
         table = reset_table(
             self.query_one("#disk-table", DataTable),
             "Identifier",
